@@ -26,10 +26,13 @@ func (a Arch) Valid() bool {
 	return a == ArchBIOS || a == ArchEFIX8664 || a == ArchEFIARM64
 }
 
-// Request describes a netbooting client, taken from its DHCP packet.
+// Request describes a client, taken from its DHCP packet.
 type Request struct {
-	MAC         string   `json:"mac"`
-	UUID        string   `json:"uuid,omitempty"`
+	MAC  string `json:"mac"`
+	UUID string `json:"uuid,omitempty"`
+	// Arch is empty when the client is not netbooting, such as a running
+	// operating system asking for its address. Only authoritative mode looks
+	// those up.
 	Arch        Arch     `json:"arch"`
 	VendorClass string   `json:"vendor_class,omitempty"`
 	Hostname    string   `json:"hostname,omitempty"`
@@ -41,11 +44,13 @@ type Request struct {
 	RemoteID  []byte `json:"remote_id,omitempty"`
 }
 
-// Decision says what a host should boot. Exactly one of Profile, Kernel, Script
-// and BootFile must be set.
+// Decision says what a host should boot and, in authoritative mode, what
+// address it has. At most one of Profile, Kernel, Script and BootFile may be
+// set, and none only if Lease is.
 //
 // A backend should return the same Decision whether or not Request.IPXE is
-// set: bootme takes care of loading iPXE first.
+// set: bootme takes care of loading iPXE first. The Lease must not depend on
+// Request.Arch or Request.IPXE, or a host's address changes as it boots.
 type Decision struct {
 	// Profile names one of the profiles in bootme's configuration, which
 	// supplies everything else.
@@ -59,16 +64,18 @@ type Decision struct {
 	Script string `json:"script,omitempty"`
 	// BootFile is offered to the client as is, skipping iPXE.
 	BootFile string `json:"bootfile,omitempty"`
-	// Lease is reserved for running as the only DHCP server. It is ignored
-	// in proxy mode.
+	// Lease is the host's address, used when bootme is the DHCP server. It is
+	// ignored in proxy mode.
 	Lease *Lease `json:"lease,omitempty"`
 }
 
-// Lease is address configuration for a client.
+// Lease is address configuration for a client. Router and DNS override the
+// configured defaults.
 type Lease struct {
-	Address string   `json:"address"` // CIDR, e.g. 10.0.0.10/24
-	Router  string   `json:"router,omitempty"`
-	DNS     []string `json:"dns,omitempty"`
+	Address  string   `json:"address"` // CIDR, e.g. 10.0.0.10/24
+	Hostname string   `json:"hostname,omitempty"`
+	Router   string   `json:"router,omitempty"`
+	DNS      []string `json:"dns,omitempty"`
 }
 
 // Validate reports whether the Decision is coherent.
@@ -79,7 +86,7 @@ func (d Decision) Validate() error {
 			n++
 		}
 	}
-	if n != 1 {
+	if n > 1 || (n == 0 && d.Lease == nil) {
 		return fmt.Errorf("exactly one of profile, kernel, script and bootfile must be set, got %d", n)
 	}
 	if d.Kernel == "" && (len(d.Initrd) > 0 || d.Cmdline != "") {

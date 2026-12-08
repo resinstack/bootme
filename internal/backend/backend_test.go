@@ -47,9 +47,25 @@ func TestChain(t *testing.T) {
 		for _, b := range tc.chain {
 			c.Add("x", b)
 		}
-		d, err := c.Lookup(context.Background(), &plugin.Request{})
+		d, err := c.Lookup(context.Background(), &plugin.Request{Arch: plugin.ArchBIOS})
 		if d.Kernel != tc.kernel || errors.Is(err, plugin.ErrNoMatch) != tc.noMatch || (err == nil) != (tc.kernel != "") {
 			t.Errorf("%s: %+v, %v", name, d, err)
+		}
+	}
+}
+
+func TestChainNotNetbooting(t *testing.T) {
+	lease := &plugin.Lease{Address: "10.0.0.10/24"}
+	for name, d := range map[string]plugin.Decision{
+		"lease only":      {Lease: lease},
+		"lease and boot":  {Lease: lease, Kernel: "k"},
+		"unknown profile": {Lease: lease, Profile: "missing"},
+	} {
+		c := &backend.Chain{}
+		c.Add("x", fixed{d: d})
+		got, err := c.Lookup(context.Background(), &plugin.Request{})
+		if err != nil || got.Lease != lease || got.Kernel != "" || got.Profile != "" {
+			t.Errorf("%s: %+v, %v", name, got, err)
 		}
 	}
 }

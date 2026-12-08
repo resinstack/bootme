@@ -176,7 +176,7 @@ func TestFromConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	d, err := c.Lookup(context.Background(), &plugin.Request{MAC: "config"})
+	d, err := c.Lookup(context.Background(), &plugin.Request{MAC: "config", Arch: plugin.ArchBIOS})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -100,6 +100,11 @@ func (c *Chain) Lookup(ctx context.Context, r *plugin.Request) (plugin.Decision,
 		if err == nil {
 			err = d.Validate()
 		}
+		if err == nil && r.Arch == "" {
+			// Not netbooting: only the address matters, and a problem with
+			// the host's boot profile must not cost it that.
+			return plugin.Decision{Lease: d.Lease}, nil
+		}
 		if err == nil && d.Profile != "" {
 			d, err = c.resolve(d, r.Arch)
 		}
