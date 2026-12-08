@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"regexp"
 
 	"github.com/the-maldridge/bootme/internal/backend"
 	"github.com/the-maldridge/bootme/plugin"
@@ -17,8 +19,9 @@ import (
 func init() {
 	backend.Register("http", func(_ context.Context, raw []byte, _ backend.Env) (plugin.Backend, error) {
 		var c struct {
-			Type string `yaml:"type"`
-			URL  string `yaml:"url"`
+			Type    string            `yaml:"type"`
+			URL     string            `yaml:"url"`
+			Headers map[string]string `yaml:"headers"`
 		}
 		if err := backend.Decode(raw, &c); err != nil {
 			return nil, err
@@ -26,14 +29,40 @@ func init() {
 		if c.URL == "" {
 			return nil, errors.New("url is required")
 		}
-		return &Backend{URL: c.URL, Client: http.DefaultClient}, nil
+		header := http.Header{}
+		for name, value := range c.Headers {
+			v, err := expandEnv(value)
+			if err != nil {
+				return nil, fmt.Errorf("header %s: %w", name, err)
+			}
+			header.Set(name, v)
+		}
+		return &Backend{URL: c.URL, Header: header, Client: http.DefaultClient}, nil
 	})
+}
+
+var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+// expandEnv replaces ${NAME} with the environment variable, which must be set.
+// Any other dollar sign is left alone.
+func expandEnv(s string) (string, error) {
+	var missing error
+	out := envRef.ReplaceAllStringFunc(s, func(ref string) string {
+		name := ref[2 : len(ref)-1]
+		v := os.Getenv(name)
+		if v == "" {
+			missing = fmt.Errorf("environment variable %s is not set", name)
+		}
+		return v
+	})
+	return out, missing
 }
 
 // Backend POSTs each request as JSON. 200 carries a Decision and 404 means no
 // match.
 type Backend struct {
 	URL    string
+	Header http.Header // sent with every request
 	Client *http.Client
 }
 
@@ -47,6 +76,9 @@ func (b *Backend) Lookup(ctx context.Context, r *plugin.Request) (plugin.Decisio
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.URL, bytes.NewReader(body))
 	if err != nil {
 		return d, err
+	}
+	if b.Header != nil {
+		req.Header = b.Header.Clone()
 	}
 	req.Header.Set("Content-Type", "application/json")
 	res, err := b.Client.Do(req)

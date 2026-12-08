@@ -133,8 +133,13 @@ Take UUIDs from bootme's log; their byte order can differ from `dmidecode`.
 
 ```yaml
 - type: http
-  url: http://inventory.internal/boot
+  url: https://inventory.internal/boot
+  headers:                                   # optional
+    Authorization: "Token ${BOOT_TOKEN}"
 ```
+
+`${NAME}` in a header value is replaced from the environment, which keeps
+secrets out of the file. bootme refuses to start if the variable is unset.
 
 bootme POSTs the request as JSON. Reply `200` with `{"profile": "<name>"}` or
 the fields above, or `404` for no match. Note that a mistyped URL also tends to return 404.
