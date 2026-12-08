@@ -16,6 +16,8 @@ import (
 	"github.com/the-maldridge/bootme/plugin"
 )
 
+const maxIdleConns = 64
+
 func init() {
 	backend.Register("http", func(_ context.Context, raw []byte, _ backend.Env) (plugin.Backend, error) {
 		var c struct {
@@ -37,7 +39,11 @@ func init() {
 			}
 			header.Set(name, v)
 		}
-		return &Backend{URL: c.URL, Header: header, Client: http.DefaultClient}, nil
+		// A rack powering on means many lookups at once; the default keeps
+		// only two connections open between them.
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.MaxIdleConnsPerHost = maxIdleConns
+		return &Backend{URL: c.URL, Header: header, Client: &http.Client{Transport: transport}}, nil
 	})
 }
 
