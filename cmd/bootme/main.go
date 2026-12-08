@@ -1,4 +1,4 @@
-// Command bootme netboots hosts with proxyDHCP, TFTP and HTTP.
+// Command bootme netboots hosts with DHCP or proxyDHCP, TFTP and HTTP.
 package main
 
 import (
@@ -10,9 +10,11 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/the-maldridge/bootme/internal/backend"
 	_ "github.com/the-maldridge/bootme/internal/backend/execplugin"
@@ -28,7 +30,7 @@ import (
 
 const usage = `usage:
   bootme [-config file] [-debug]                       serve
-  bootme render [-config file] -mac MAC [-arch ARCH]   show what a host would boot
+  bootme render [-config file] -mac MAC [-arch ARCH]   show what a host would get
 `
 
 func main() {
@@ -47,13 +49,16 @@ func main() {
 }
 
 type app struct {
-	cfg      *config.Config
-	chain    *backend.Chain
-	service  *boot.Service
-	proxy    *dhcp.Proxy
-	root     *os.Root
-	log      *slog.Logger
-	httpBase string
+	cfg       *config.Config
+	chain     *backend.Chain
+	service   *boot.Service
+	responder dhcp.Responder
+	auth      *dhcp.Authoritative // nil in proxy mode
+	delay     time.Duration
+	root      *os.Root
+	log       *slog.Logger
+	ip        netip.Addr
+	httpBase  string
 }
 
 func (a *app) close() {
@@ -80,6 +85,15 @@ func setup(ctx context.Context, path string, debug bool, logw io.Writer) (*app, 
 	if err != nil {
 		return nil, err
 	}
+	var prefix netip.Prefix
+	if cfg.Mode == config.ModeAuthoritative {
+		if prefix, err = cfg.ServerPrefix(ip); err != nil {
+			return nil, err
+		}
+		if r := cfg.DHCP.Router; r.IsValid() && !prefix.Contains(r) {
+			return nil, fmt.Errorf("dhcp.router %s is not in %s", r, prefix.Masked())
+		}
+	}
 	root, err := os.OpenRoot(cfg.DataDir)
 	if err != nil {
 		return nil, fmt.Errorf("data_dir: %w", err)
@@ -90,15 +104,35 @@ func setup(ctx context.Context, path string, debug bool, logw io.Writer) (*app, 
 		return nil, err
 	}
 	service := boot.New(chain, cfg.Loaders, httpBase, cfg.LookupTimeout)
-	return &app{
+	a := &app{
 		cfg:      cfg,
 		chain:    chain,
 		service:  service,
-		proxy:    &dhcp.Proxy{IP: ip, Boot: service, Log: log},
 		root:     root,
 		log:      log,
+		ip:       ip,
 		httpBase: httpBase,
-	}, nil
+	}
+	if cfg.Mode == config.ModeProxy {
+		a.responder = &dhcp.Proxy{IP: ip, Boot: service, Log: log}
+		return a, nil
+	}
+	d := cfg.DHCP
+	a.auth = &dhcp.Authoritative{
+		Prefix: prefix,
+		Network: dhcp.Network{
+			LeaseTime:    d.LeaseTime,
+			Router:       d.Router,
+			DNS:          d.DNS,
+			Domain:       d.Domain,
+			DomainSearch: d.DomainSearch,
+			NTP:          d.NTP,
+		},
+		Boot: service,
+		Log:  log,
+	}
+	a.responder, a.delay = a.auth, d.ReplyDelay
+	return a, nil
 }
 
 // check logs likely mistakes without refusing to start.
@@ -154,7 +188,7 @@ func serve(ctx context.Context, args []string) error {
 	services := []func() error{
 		func() error { return tftpd.Serve(ctx, tconn, a.root, a.log) },
 		func() error { return httpd.Serve(ctx, hl, httpd.Handler(a.service, a.root, a.log)) },
-		func() error { return dhcp.Serve(ctx, a.cfg.Interface, a.proxy, 0, a.log) },
+		func() error { return dhcp.Serve(ctx, a.cfg.Interface, a.responder, a.delay, a.log) },
 	}
 	errs := make(chan error, len(services))
 	for _, s := range services {
@@ -163,7 +197,8 @@ func serve(ctx context.Context, args []string) error {
 			cancel()
 		}()
 	}
-	a.log.Info("serving", "interface", a.cfg.Interface, "address", a.proxy.IP, "http", a.httpBase, "data_dir", a.cfg.DataDir)
+	a.log.Info("serving", "mode", a.cfg.Mode, "interface", a.cfg.Interface, "address", a.ip,
+		"reply_delay", a.delay, "http", a.httpBase, "data_dir", a.cfg.DataDir)
 
 	var all []error
 	for range services {
@@ -172,11 +207,15 @@ func serve(ctx context.Context, args []string) error {
 	return errors.Join(all...)
 }
 
+// noArch asks render about a host that is not netbooting.
+const noArch = "none"
+
 func render(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("bootme render", flag.ContinueOnError)
 	path := flags.String("config", "/etc/bootme/config.yaml", "configuration file")
 	mac := flags.String("mac", "", "client MAC address (required)")
-	arch := flags.String("arch", string(plugin.ArchEFIX8664), "bios, efi-x86_64 or efi-arm64")
+	arch := flags.String("arch", string(plugin.ArchEFIX8664),
+		"bios, efi-x86_64, efi-arm64, or none for a running system (authoritative mode)")
 	uuid := flags.String("uuid", "", "client UUID")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -185,8 +224,12 @@ func render(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("-mac: %w", err)
 	}
-	if !plugin.Arch(*arch).Valid() {
-		return fmt.Errorf("-arch: unknown arch %q", *arch)
+	request := plugin.Request{MAC: hw.String(), UUID: *uuid}
+	if *arch != noArch {
+		request.Arch, request.VendorClass = plugin.Arch(*arch), "PXEClient"
+		if !request.Arch.Valid() {
+			return fmt.Errorf("-arch: unknown arch %q", *arch)
+		}
 	}
 
 	a, err := setup(ctx, *path, false, os.Stderr)
@@ -195,25 +238,47 @@ func render(ctx context.Context, args []string) error {
 	}
 	defer a.close()
 	a.check()
+	if a.auth == nil && request.Arch == "" {
+		return errors.New("-arch none: proxy mode ignores hosts that are not netbooting")
+	}
 
-	preview, err := a.service.Preview(ctx, plugin.Request{
-		MAC:         hw.String(),
-		UUID:        *uuid,
-		Arch:        plugin.Arch(*arch),
-		VendorClass: "PXEClient",
-	})
+	preview, err := a.service.Preview(ctx, request)
 	if errors.Is(err, plugin.ErrNoMatch) {
 		return fmt.Errorf("%s: no backend match; bootme would not reply", hw)
 	}
 	if err != nil {
 		return err
 	}
-	if preview.BootFile == "" {
+	if a.auth != nil {
+		if preview.Lease == nil {
+			return fmt.Errorf("%s: no address; bootme would not reply", hw)
+		}
+		as, err := a.auth.Assign(preview.Lease)
+		if err != nil {
+			return fmt.Errorf("%s: %w", hw, err)
+		}
+		printAssignment(as)
+	} else if preview.BootFile == "" {
 		return fmt.Errorf("%s: nothing to boot; bootme would not reply", hw)
 	}
-	fmt.Printf("boot file: %s\n", preview.BootFile)
+	if preview.BootFile != "" {
+		fmt.Printf("boot file: %s\n", preview.BootFile)
+	}
 	if preview.Script != "" {
 		fmt.Printf("\n%s", preview.Script)
 	}
 	return nil
+}
+
+func printAssignment(as dhcp.Assignment) {
+	fmt.Printf("address: %s\n", as.Address)
+	if as.Hostname != "" {
+		fmt.Printf("hostname: %s\n", as.Hostname)
+	}
+	if as.Router.IsValid() {
+		fmt.Printf("router: %s\n", as.Router)
+	}
+	for _, d := range as.DNS {
+		fmt.Printf("dns: %s\n", d)
+	}
 }

@@ -138,7 +138,7 @@ func TestBadConfig(t *testing.T) {
 	const static = head + "  - {type: static}\nprofiles: "
 	for name, y := range map[string]string{
 		"typo at top":      "interfce: e\ndata_dir: /d\nbackends: [{type: static}]",
-		"mode":             "mode: authoritative\n" + head + "  - {type: static}",
+		"mode":             "mode: both\n" + head + "  - {type: static}",
 		"unknown type":     head + "  - {type: nope}",
 		"typo in backend":  head + "  - {type: static, hots: []}",
 		"unknown default":  head + "  - {type: static, default: nope}",
