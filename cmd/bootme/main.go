@@ -154,7 +154,7 @@ func serve(ctx context.Context, args []string) error {
 	services := []func() error{
 		func() error { return tftpd.Serve(ctx, tconn, a.root, a.log) },
 		func() error { return httpd.Serve(ctx, hl, httpd.Handler(a.service, a.root, a.log)) },
-		func() error { return dhcp.Serve(ctx, a.cfg.Interface, a.proxy, a.log) },
+		func() error { return dhcp.Serve(ctx, a.cfg.Interface, a.proxy, 0, a.log) },
 	}
 	errs := make(chan error, len(services))
 	for _, s := range services {

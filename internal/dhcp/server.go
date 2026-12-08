@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"time"
 
 	"github.com/insomniacslk/dhcp/dhcpv4"
 	"github.com/insomniacslk/dhcp/dhcpv4/server4"
@@ -25,24 +26,28 @@ func destination(m, reply *dhcpv4.DHCPv4, peer net.Addr) net.Addr {
 	return peer
 }
 
-func handler(ctx context.Context, r Responder, port int, log *slog.Logger) server4.Handler {
+func handler(ctx context.Context, r Responder, port int, delay *delayer, log *slog.Logger) server4.Handler {
 	return func(conn net.PacketConn, peer net.Addr, m *dhcpv4.DHCPv4) {
-		reply, err := r.Respond(ctx, m, port)
-		if err != nil {
-			log.Warn("not replying", "error", err)
-			return
-		}
-		if reply == nil {
-			return
-		}
-		if _, err := conn.WriteTo(reply.ToBytes(), destination(m, reply, peer)); err != nil {
-			log.Error("send reply", "mac", m.ClientHWAddr, "error", err)
-		}
+		delay.run(ctx, m, func() {
+			reply, err := r.Respond(ctx, m, port)
+			if err != nil {
+				log.Warn("not replying", "error", err)
+				return
+			}
+			if reply == nil {
+				return
+			}
+			if _, err := conn.WriteTo(reply.ToBytes(), destination(m, reply, peer)); err != nil {
+				log.Error("send reply", "mac", m.ClientHWAddr, "error", err)
+			}
+		})
 	}
 }
 
-// Serve listens on the Responder's ports of iface until ctx is done.
-func Serve(ctx context.Context, iface string, r Responder, log *slog.Logger) error {
+// Serve listens on the Responder's ports of iface until ctx is done. A delay
+// holds back replies so that another server can answer first.
+func Serve(ctx context.Context, iface string, r Responder, delay time.Duration, log *slog.Logger) error {
+	delayed := newDelayer(delay, log)
 	var servers []*server4.Server
 	closeAll := func() {
 		for _, s := range servers {
@@ -50,7 +55,7 @@ func Serve(ctx context.Context, iface string, r Responder, log *slog.Logger) err
 		}
 	}
 	for _, port := range r.Ports() {
-		s, err := server4.NewServer(iface, &net.UDPAddr{IP: net.IPv4zero, Port: port}, handler(ctx, r, port, log))
+		s, err := server4.NewServer(iface, &net.UDPAddr{IP: net.IPv4zero, Port: port}, handler(ctx, r, port, delayed, log))
 		if err != nil {
 			closeAll()
 			return fmt.Errorf("dhcp port %d: %w", port, err)
