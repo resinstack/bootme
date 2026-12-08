@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 
 	"github.com/the-maldridge/bootme/internal/backend"
@@ -21,16 +22,18 @@ func init() {
 type config struct {
 	Type  string `yaml:"type"`
 	Hosts []struct {
-		MAC     string `yaml:"mac"`
-		UUID    string `yaml:"uuid"`
-		Profile string `yaml:"profile"`
+		MAC      string `yaml:"mac"`
+		UUID     string `yaml:"uuid"`
+		Profile  string `yaml:"profile"`
+		Address  string `yaml:"address"`
+		Hostname string `yaml:"hostname"`
 	} `yaml:"hosts"`
 	Default string `yaml:"default"`
 }
 
-// Backend maps hosts to profile names.
+// Backend maps hosts to profile names and addresses.
 type Backend struct {
-	macs     map[string]string
+	macs     map[string]plugin.Decision
 	uuids    map[string]string
 	fallback string
 }
@@ -42,7 +45,8 @@ func New(raw []byte, profiles profile.Set) (*Backend, error) {
 	if err := backend.Decode(raw, &c); err != nil {
 		return nil, err
 	}
-	b := &Backend{macs: map[string]string{}, uuids: map[string]string{}, fallback: c.Default}
+	b := &Backend{macs: map[string]plugin.Decision{}, uuids: map[string]string{}, fallback: c.Default}
+	addresses := map[netip.Addr]bool{}
 
 	known := func(name string) error {
 		if _, ok := profiles[name]; !ok {
@@ -56,8 +60,28 @@ func New(raw []byte, profiles profile.Set) (*Backend, error) {
 		}
 	}
 	for i, h := range c.Hosts {
-		if err := known(h.Profile); err != nil {
-			return nil, fmt.Errorf("host %d: %w", i, err)
+		d := plugin.Decision{Profile: h.Profile}
+		if h.Address != "" {
+			p, err := netip.ParsePrefix(h.Address)
+			if err != nil || !p.Addr().Is4() {
+				return nil, fmt.Errorf("host %d: address %q is not IPv4 CIDR, e.g. 10.0.0.10/24", i, h.Address)
+			}
+			// A running system sends no PXE UUID, so could not be found.
+			if h.MAC == "" {
+				return nil, fmt.Errorf("host %d: address needs mac", i)
+			}
+			if addresses[p.Addr()] {
+				return nil, fmt.Errorf("host %d: duplicate address %s", i, p.Addr())
+			}
+			addresses[p.Addr()] = true
+			d.Lease = &plugin.Lease{Address: h.Address, Hostname: h.Hostname}
+		} else if h.Hostname != "" {
+			return nil, fmt.Errorf("host %d: hostname needs address", i)
+		}
+		if h.Profile != "" || d.Lease == nil {
+			if err := known(h.Profile); err != nil {
+				return nil, fmt.Errorf("host %d: %w", i, err)
+			}
 		}
 		if h.MAC == "" && h.UUID == "" {
 			return nil, fmt.Errorf("host %d: needs mac or uuid", i)
@@ -70,23 +94,31 @@ func New(raw []byte, profiles profile.Set) (*Backend, error) {
 			if _, dup := b.macs[hw.String()]; dup {
 				return nil, fmt.Errorf("host %d: duplicate mac %s", i, hw)
 			}
-			b.macs[hw.String()] = h.Profile
+			b.macs[hw.String()] = d
 		}
 		if h.UUID != "" {
 			u := strings.ToLower(h.UUID)
 			if _, dup := b.uuids[u]; dup {
 				return nil, fmt.Errorf("host %d: duplicate uuid %s", i, u)
 			}
-			b.uuids[u] = h.Profile
+			// Only the profile: another NIC with this UUID must not be
+			// given the same address.
+			if h.Profile != "" {
+				b.uuids[u] = h.Profile
+			}
 		}
 	}
 	return b, nil
 }
 
-// Lookup matches by MAC, then UUID, then the default profile.
+// Lookup matches by MAC, then UUID, then the default profile. Only a MAC match
+// carries an address.
 func (b *Backend) Lookup(_ context.Context, r *plugin.Request) (plugin.Decision, error) {
-	name, ok := b.macs[r.MAC]
-	if !ok && r.UUID != "" {
+	if d, ok := b.macs[r.MAC]; ok {
+		return d, nil
+	}
+	name, ok := "", false
+	if r.UUID != "" {
 		name, ok = b.uuids[strings.ToLower(r.UUID)]
 	}
 	if !ok {
