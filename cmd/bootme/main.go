@@ -84,7 +84,7 @@ func setup(ctx context.Context, path string, debug bool, logw io.Writer) (*app, 
 	if err != nil {
 		return nil, fmt.Errorf("data_dir: %w", err)
 	}
-	chain, err := backend.New(ctx, cfg.Backends, backend.Env{HTTPBase: httpBase, Log: log})
+	chain, err := backend.New(ctx, cfg.Backends, backend.Env{HTTPBase: httpBase, Log: log, Profiles: cfg.Profiles})
 	if err != nil {
 		root.Close()
 		return nil, err

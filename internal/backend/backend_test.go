@@ -16,6 +16,7 @@ import (
 	"github.com/the-maldridge/bootme/internal/backend/httpapi"
 	_ "github.com/the-maldridge/bootme/internal/backend/static"
 	"github.com/the-maldridge/bootme/internal/config"
+	"github.com/the-maldridge/bootme/internal/profile"
 	"github.com/the-maldridge/bootme/plugin"
 )
 
@@ -57,19 +58,19 @@ const staticConfig = `
 interface: eth0
 data_dir: /srv
 lookup_timeout: 3s
+profiles:
+  alpine:
+    kernel: alpine/vmlinuz
+    initrd: [alpine/initramfs]
+    cmdline: console=ttyS0
+    arch:
+      efi-arm64: { kernel: alpine/Image }
+      bios: { script: "exit" }
+  armonly:
+    arch:
+      efi-arm64: { kernel: alpine/Image }
 backends:
   - type: static
-    profiles:
-      alpine:
-        kernel: alpine/vmlinuz
-        initrd: [alpine/initramfs]
-        cmdline: console=ttyS0
-        arch:
-          efi-arm64: { kernel: alpine/Image }
-          bios: { script: "exit" }
-      armonly:
-        arch:
-          efi-arm64: { kernel: alpine/Image }
     hosts:
       - { mac: "52-54-00-12-34-56", profile: alpine }
       - { uuid: "ABCD", profile: armonly }
@@ -81,7 +82,7 @@ func load(t *testing.T, yaml string) (*backend.Chain, error) {
 	if err != nil {
 		return nil, err
 	}
-	return backend.New(context.Background(), c.Backends, backend.Env{Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	return backend.New(context.Background(), c.Backends, backend.Env{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Profiles: c.Profiles})
 }
 
 func TestStatic(t *testing.T) {
@@ -118,19 +119,47 @@ func TestStatic(t *testing.T) {
 
 func TestBadConfig(t *testing.T) {
 	const head = "interface: e\ndata_dir: /d\nbackends:\n"
+	const static = head + "  - {type: static}\nprofiles: "
 	for name, y := range map[string]string{
 		"typo at top":      "interfce: e\ndata_dir: /d\nbackends: [{type: static}]",
 		"mode":             "mode: authoritative\n" + head + "  - {type: static}",
 		"unknown type":     head + "  - {type: nope}",
 		"typo in backend":  head + "  - {type: static, hots: []}",
-		"unknown profile":  head + "  - {type: static, default: nope}",
-		"two boot kinds":   head + "  - {type: static, profiles: {a: {kernel: k, script: s}}}",
-		"empty profile":    head + "  - {type: static, profiles: {a: {}}}",
-		"unknown arch":     head + "  - {type: static, profiles: {a: {kernel: k, arch: {mips: {kernel: k}}}}}",
+		"unknown default":  head + "  - {type: static, default: nope}",
+		"unknown profile":  head + "  - {type: static, hosts: [{mac: '52:54:00:12:34:56', profile: nope}]}",
+		"typo in profile":  static + "{a: {kernal: k}}",
+		"two boot kinds":   static + "{a: {kernel: k, script: s}}",
+		"empty profile":    static + "{a: {}}",
+		"unknown arch":     static + "{a: {kernel: k, arch: {mips: {kernel: k}}}}",
 		"http without url": head + "  - {type: http}",
 	} {
 		if _, err := load(t, y); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestChainProfiles(t *testing.T) {
+	lease := &plugin.Lease{Address: "10.0.0.9/24"}
+	next := fixed{d: plugin.Decision{Kernel: "fallback"}}
+	profiles := profile.Set{"alpine": {Kernel: "alpine/vmlinuz", Arch: map[plugin.Arch]profile.Target{
+		plugin.ArchEFIARM64: {Kernel: "alpine/Image"},
+	}}}
+	look := func(d plugin.Decision) (plugin.Decision, error) {
+		c := &backend.Chain{Profiles: profiles}
+		c.Add("first", fixed{d: d})
+		c.Add("second", next)
+		return c.Lookup(context.Background(), &plugin.Request{Arch: plugin.ArchEFIARM64})
+	}
+
+	d, err := look(plugin.Decision{Profile: "alpine", Lease: lease})
+	if err != nil || d.Kernel != "alpine/Image" || d.Profile != "" || d.Lease != lease {
+		t.Errorf("resolve: %+v %v", d, err)
+	}
+	// Neither mistake may fall through to the next backend.
+	for _, bad := range []plugin.Decision{{Profile: "nope"}, {Profile: "alpine", Cmdline: "x"}, {Profile: "alpine", Kernel: "k"}} {
+		if d, err := look(bad); err == nil || errors.Is(err, plugin.ErrNoMatch) {
+			t.Errorf("%+v: got %+v %v", bad, d, err)
 		}
 	}
 }

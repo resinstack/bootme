@@ -12,6 +12,7 @@ import (
 
 	"github.com/goccy/go-yaml"
 
+	"github.com/the-maldridge/bootme/internal/profile"
 	"github.com/the-maldridge/bootme/plugin"
 )
 
@@ -19,6 +20,8 @@ import (
 type Env struct {
 	HTTPBase string
 	Log      *slog.Logger
+	// Profiles are the configured profiles, which decisions may name.
+	Profiles profile.Set
 }
 
 // Factory builds a backend from its YAML block, including the "type" key.
@@ -41,8 +44,12 @@ func Decode(config []byte, v any) error {
 	return yaml.UnmarshalWithOptions(config, v, yaml.Strict())
 }
 
-// Chain asks backends in order. It implements plugin.Backend.
+// Chain asks backends in order and resolves the profiles they name. It
+// implements plugin.Backend.
 type Chain struct {
+	// Profiles resolves decisions that name a profile.
+	Profiles profile.Set
+
 	names    []string
 	backends []plugin.Backend
 }
@@ -55,7 +62,7 @@ func (c *Chain) Add(name string, b plugin.Backend) {
 
 // New builds a chain from raw backend configurations.
 func New(ctx context.Context, configs []yaml.RawMessage, env Env) (*Chain, error) {
-	c := &Chain{}
+	c := &Chain{Profiles: env.Profiles}
 	for i, raw := range configs {
 		var head struct {
 			Type string `yaml:"type"`
@@ -93,6 +100,9 @@ func (c *Chain) Lookup(ctx context.Context, r *plugin.Request) (plugin.Decision,
 		if err == nil {
 			err = d.Validate()
 		}
+		if err == nil && d.Profile != "" {
+			d, err = c.resolve(d, r.Arch)
+		}
 		if err != nil {
 			return plugin.Decision{}, fmt.Errorf("backend %s: %w", c.names[i], err)
 		}
@@ -101,9 +111,18 @@ func (c *Chain) Lookup(ctx context.Context, r *plugin.Request) (plugin.Decision,
 	return plugin.Decision{}, plugin.ErrNoMatch
 }
 
-// Check runs every backend's checks.
+func (c *Chain) resolve(d plugin.Decision, arch plugin.Arch) (plugin.Decision, error) {
+	out, err := c.Profiles.Resolve(d.Profile, arch)
+	if err != nil {
+		return plugin.Decision{}, err
+	}
+	out.Lease = d.Lease
+	return out, nil
+}
+
+// Check looks for likely mistakes in the profiles and backends.
 func (c *Chain) Check(data fs.FS) []error {
-	var errs []error
+	errs := c.Profiles.Check(data)
 	for i, b := range c.backends {
 		if ck, ok := b.(Checker); ok {
 			for _, err := range ck.Check(data) {

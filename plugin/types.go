@@ -41,12 +41,15 @@ type Request struct {
 	RemoteID  []byte `json:"remote_id,omitempty"`
 }
 
-// Decision says what a host should boot. Exactly one of Kernel, Script and
-// BootFile must be set.
+// Decision says what a host should boot. Exactly one of Profile, Kernel, Script
+// and BootFile must be set.
 //
 // A backend should return the same Decision whether or not Request.IPXE is
 // set: bootme takes care of loading iPXE first.
 type Decision struct {
+	// Profile names one of the profiles in bootme's configuration, which
+	// supplies everything else.
+	Profile string `json:"profile,omitempty"`
 	// Kernel and Initrd are full URLs or paths inside the data directory.
 	Kernel string   `json:"kernel,omitempty"`
 	Initrd []string `json:"initrd,omitempty"`
@@ -71,13 +74,13 @@ type Lease struct {
 // Validate reports whether the Decision is coherent.
 func (d Decision) Validate() error {
 	n := 0
-	for _, s := range []string{d.Kernel, d.Script, d.BootFile} {
+	for _, s := range []string{d.Profile, d.Kernel, d.Script, d.BootFile} {
 		if s != "" {
 			n++
 		}
 	}
 	if n != 1 {
-		return fmt.Errorf("exactly one of kernel, script and bootfile must be set, got %d", n)
+		return fmt.Errorf("exactly one of profile, kernel, script and bootfile must be set, got %d", n)
 	}
 	if d.Kernel == "" && (len(d.Initrd) > 0 || d.Cmdline != "") {
 		return errors.New("initrd and cmdline require kernel")

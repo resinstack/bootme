@@ -23,13 +23,13 @@ curl -fL -o ipxe-arm64.efi https://boot.ipxe.org/arm64-efi/ipxe.efi
 ```yaml
 interface: eth0
 data_dir: /srv/bootme
+profiles:
+  alpine:
+    kernel: alpine/vmlinuz
+    initrd: [alpine/initramfs]
+    cmdline: "console=tty0 alpine_repo={{.HTTPBase}}/files/alpine/apks"
 backends:
   - type: static
-    profiles:
-      alpine:
-        kernel: alpine/vmlinuz
-        initrd: [alpine/initramfs]
-        cmdline: "console=tty0 alpine_repo={{.HTTPBase}}/files/alpine/apks"
     hosts:
       - { mac: "52:54:00:12:34:56", profile: alpine }
 ```
@@ -64,6 +64,7 @@ TFTP is slow for large files, so keep it to the loader.
 | `lookup_timeout` | `2s` | how long backends have to answer |
 | `http.listen` | `:8080` | |
 | `tftp.listen` | `:69` | |
+| `profiles` | none | named boot targets, see below |
 | `backends` | required | asked in order |
 
 Architectures are `bios`, `efi-x86_64` and `efi-arm64`. `-debug` also logs
@@ -71,8 +72,8 @@ clients that were ignored.
 
 ## What a host boots
 
-Every backend answers with the same fields. Set exactly one of `kernel`,
-`script` or `bootfile`.
+A profile, and every backend answer, uses these fields. Set exactly one of
+`kernel`, `script` or `bootfile`.
 
 | Field | Meaning |
 |---|---|
@@ -88,16 +89,11 @@ Files in `data_dir` are at `{{.HTTPBase}}/files/...`.
 For UEFI hosts with an initrd, bootme adds `initrd=initrd.magic` to the kernel
 command line unless `cmdline` already has `initrd=`.
 
-## Backends
+## Profiles
 
-A backend with no answer for a host passes it to the next one. A backend that
-**fails** stops the lookup, and the host gets no reply, so that an outage never
-boots a machine into a fallback image.
-
-### static
-
-Profiles, hosts (by `mac` or `uuid`) and an optional `default` profile for
-unknown hosts. A profile can vary by architecture:
+Profiles are named boot targets in the top-level `profiles` key. A backend can
+answer with just `profile: <name>` instead of the fields above, which keeps
+paths next to the files they point to. A profile can vary by architecture:
 
 ```yaml
 profiles:
@@ -110,6 +106,27 @@ profiles:
         initrd: [alpine/aarch64/initramfs]
 ```
 
+A backend that names a missing profile, or one with nothing for the host's
+architecture, is an error: the host gets no reply.
+
+## Backends
+
+A backend with no answer for a host passes it to the next one. A backend that
+**fails** stops the lookup, and the host gets no reply, so that an outage never
+boots a machine into a fallback image.
+
+### static
+
+Maps hosts (by `mac` or `uuid`) to profiles, with an optional `default` profile
+for unknown hosts.
+
+```yaml
+- type: static
+  hosts:
+    - { mac: "52:54:00:12:34:56", profile: alpine }
+  default: rescue
+```
+
 Take UUIDs from bootme's log; their byte order can differ from `dmidecode`.
 
 ### http
@@ -119,8 +136,8 @@ Take UUIDs from bootme's log; their byte order can differ from `dmidecode`.
   url: http://inventory.internal/boot
 ```
 
-bootme POSTs the request as JSON. Reply `200` with the fields above, or `404`
-for no match. Note that a mistyped URL also tends to return 404.
+bootme POSTs the request as JSON. Reply `200` with `{"profile": "<name>"}` or
+the fields above, or `404` for no match. Note that a mistyped URL also tends to return 404.
 
 ### exec
 

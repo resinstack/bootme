@@ -11,6 +11,7 @@ import (
 
 	"github.com/goccy/go-yaml"
 
+	"github.com/the-maldridge/bootme/internal/profile"
 	"github.com/the-maldridge/bootme/plugin"
 )
 
@@ -24,6 +25,7 @@ type Config struct {
 	LookupTimeout time.Duration          `yaml:"lookup_timeout"`
 	HTTP          Listener               `yaml:"http"`
 	TFTP          Listener               `yaml:"tftp"`
+	Profiles      profile.Set            `yaml:"profiles"`
 	Backends      []yaml.RawMessage      `yaml:"backends"`
 }
 
@@ -54,6 +56,9 @@ func Parse(data []byte) (*Config, error) {
 		return nil, errors.New("lookup_timeout must be positive")
 	case len(c.Backends) == 0:
 		return nil, errors.New("at least one backend is required")
+	}
+	if err := c.Profiles.Validate(); err != nil {
+		return nil, err
 	}
 	for a := range c.Loaders {
 		if !a.Valid() {
