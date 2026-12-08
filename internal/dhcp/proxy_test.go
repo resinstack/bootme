@@ -95,7 +95,7 @@ func TestClassifyIPXEAndRelay(t *testing.T) {
 	if !r.IPXE || r.RelayIP != "10.1.0.1" || string(r.CircuitID) != "port7" {
 		t.Errorf("got %+v", r)
 	}
-	dst := destination(m, &net.UDPAddr{IP: net.IPv4bcast, Port: 68}).(*net.UDPAddr)
+	dst := destination(m, &dhcpv4.DHCPv4{}, &net.UDPAddr{IP: net.IPv4bcast, Port: 68}).(*net.UDPAddr)
 	if !dst.IP.Equal(net.IPv4(10, 1, 0, 1)) || dst.Port != 67 {
 		t.Errorf("relayed destination = %v", dst)
 	}

@@ -25,23 +25,41 @@ var arches = map[iana.Arch]plugin.Arch{
 	iana.EFI_ARM64:   plugin.ArchEFIARM64,
 }
 
-// Classify extracts what backends need from a client packet.
+// Classify extracts what backends need from a netboot client's packet.
 func Classify(m *dhcpv4.DHCPv4) (*plugin.Request, error) {
-	if m.OpCode != dhcpv4.OpcodeBootRequest || !strings.HasPrefix(m.ClassIdentifier(), pxeClient) {
+	if m.OpCode != dhcpv4.OpcodeBootRequest {
 		return nil, errNotNetboot
+	}
+	arch, err := netbootArch(m)
+	if err != nil {
+		return nil, err
+	}
+	r := identify(m)
+	r.Arch = arch
+	return r, nil
+}
+
+// netbootArch is the architecture of PXE firmware or iPXE asking to boot.
+func netbootArch(m *dhcpv4.DHCPv4) (plugin.Arch, error) {
+	if !strings.HasPrefix(m.ClassIdentifier(), pxeClient) {
+		return "", errNotNetboot
 	}
 	types := m.ClientArch()
 	if len(types) == 0 {
-		return nil, errors.New("client sent no architecture (option 93)")
+		return "", errors.New("client sent no architecture (option 93)")
 	}
 	arch, ok := arches[types[0]]
 	if !ok {
-		return nil, fmt.Errorf("unsupported client architecture %d (%s)", uint16(types[0]), types[0])
+		return "", fmt.Errorf("unsupported client architecture %d (%s)", uint16(types[0]), types[0])
 	}
+	return arch, nil
+}
+
+// identify describes any client, leaving Arch empty.
+func identify(m *dhcpv4.DHCPv4) *plugin.Request {
 	r := &plugin.Request{
 		MAC:         m.ClientHWAddr.String(),
 		UUID:        uuid(m.Options.Get(dhcpv4.OptionClientMachineIdentifier)),
-		Arch:        arch,
 		VendorClass: m.ClassIdentifier(),
 		Hostname:    m.HostName(),
 		UserClasses: m.UserClass(),
@@ -54,7 +72,7 @@ func Classify(m *dhcpv4.DHCPv4) (*plugin.Request, error) {
 		r.CircuitID = rai.Get(dhcpv4.AgentCircuitIDSubOption)
 		r.RemoteID = rai.Get(dhcpv4.AgentRemoteIDSubOption)
 	}
-	return r, nil
+	return r
 }
 
 func relayed(m *dhcpv4.DHCPv4) bool {

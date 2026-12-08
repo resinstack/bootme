@@ -23,9 +23,10 @@ const (
 const maxBootFile = 127
 
 // Responder decides the reply to a packet received on port. A nil reply and nil
-// error means stay silent. Proxy is the only implementation; a Responder that
-// also leases addresses would go alongside it.
+// error means stay silent.
 type Responder interface {
+	// Ports are the ones to listen on.
+	Ports() []int
 	Respond(ctx context.Context, m *dhcpv4.DHCPv4, port int) (*dhcpv4.DHCPv4, error)
 }
 
@@ -40,6 +41,9 @@ type Proxy struct {
 	Boot BootFiler
 	Log  *slog.Logger
 }
+
+// Ports implements Responder.
+func (p *Proxy) Ports() []int { return []int{ServerPort, PXEPort} }
 
 // Respond implements Responder.
 func (p *Proxy) Respond(ctx context.Context, m *dhcpv4.DHCPv4, port int) (*dhcpv4.DHCPv4, error) {

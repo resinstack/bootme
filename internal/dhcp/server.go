@@ -11,11 +11,16 @@ import (
 	"github.com/insomniacslk/dhcp/dhcpv4/server4"
 )
 
-// destination sends relayed replies to the relay and everything else back to
-// the peer, which server4 has already set to broadcast for unaddressed clients.
-func destination(m *dhcpv4.DHCPv4, peer net.Addr) net.Addr {
+// destination sends relayed replies to the relay, refusals to everyone and the
+// rest back to the peer, which server4 has already set to broadcast for
+// unaddressed clients.
+func destination(m, reply *dhcpv4.DHCPv4, peer net.Addr) net.Addr {
 	if relayed(m) {
 		return &net.UDPAddr{IP: m.GatewayIPAddr, Port: dhcpv4.ServerPort}
+	}
+	// The client's address is what is being refused (RFC 2131 4.1).
+	if reply.MessageType() == dhcpv4.MessageTypeNak {
+		return &net.UDPAddr{IP: net.IPv4bcast, Port: dhcpv4.ClientPort}
 	}
 	return peer
 }
@@ -30,13 +35,13 @@ func handler(ctx context.Context, r Responder, port int, log *slog.Logger) serve
 		if reply == nil {
 			return
 		}
-		if _, err := conn.WriteTo(reply.ToBytes(), destination(m, peer)); err != nil {
+		if _, err := conn.WriteTo(reply.ToBytes(), destination(m, reply, peer)); err != nil {
 			log.Error("send reply", "mac", m.ClientHWAddr, "error", err)
 		}
 	}
 }
 
-// Serve listens on ports 67 and 4011 of iface until ctx is done.
+// Serve listens on the Responder's ports of iface until ctx is done.
 func Serve(ctx context.Context, iface string, r Responder, log *slog.Logger) error {
 	var servers []*server4.Server
 	closeAll := func() {
@@ -44,7 +49,7 @@ func Serve(ctx context.Context, iface string, r Responder, log *slog.Logger) err
 			_ = s.Close()
 		}
 	}
-	for _, port := range []int{ServerPort, PXEPort} {
+	for _, port := range r.Ports() {
 		s, err := server4.NewServer(iface, &net.UDPAddr{IP: net.IPv4zero, Port: port}, handler(ctx, r, port, log))
 		if err != nil {
 			closeAll()
