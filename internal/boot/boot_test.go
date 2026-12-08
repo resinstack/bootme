@@ -95,3 +95,16 @@ func TestBootFileOverrideAndTimeout(t *testing.T) {
 		t.Errorf("timeout: %v", err)
 	}
 }
+
+func TestLeaseOnly(t *testing.T) {
+	ctx := context.Background()
+	lease := &plugin.Lease{Address: "10.0.0.10/24"}
+	s := New(fixed{d: plugin.Decision{Lease: lease}}, nil, base, time.Second)
+	r := plugin.Request{MAC: "m", Arch: plugin.ArchBIOS}
+	if f, err := s.BootFile(ctx, &r); !errors.Is(err, plugin.ErrNoMatch) {
+		t.Errorf("lease only: %q %v", f, err)
+	}
+	if p, err := s.Preview(ctx, r); err != nil || p.Lease != lease || p.BootFile != "" {
+		t.Errorf("preview: %+v %v", p, err)
+	}
+}

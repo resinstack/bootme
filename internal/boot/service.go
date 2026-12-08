@@ -60,7 +60,8 @@ func New(b plugin.Backend, overrides map[plugin.Arch]string, httpBase string, ti
 // Loaders returns the loader file name for each arch.
 func (s *Service) Loaders() map[plugin.Arch]string { return s.loaders }
 
-func (s *Service) lookup(ctx context.Context, r *plugin.Request) (plugin.Decision, error) {
+// Decide asks the backend about a client, within the lookup timeout.
+func (s *Service) Decide(ctx context.Context, r *plugin.Request) (plugin.Decision, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	// Run in a goroutine so a backend that ignores ctx cannot stall a reply.
@@ -82,17 +83,35 @@ func (s *Service) lookup(ctx context.Context, r *plugin.Request) (plugin.Decisio
 }
 
 // BootFile returns what to put in the DHCP reply for this client: the iPXE
-// loader for firmware, or the script URL for iPXE.
+// loader for firmware, or the script URL for iPXE. A decision that boots
+// nothing is ErrNoMatch.
 func (s *Service) BootFile(ctx context.Context, r *plugin.Request) (string, error) {
-	d, err := s.lookup(ctx, r)
+	d, err := s.Decide(ctx, r)
 	if err != nil {
 		return "", err
 	}
+	file := s.BootFileFor(r, d)
+	if file == "" {
+		return "", plugin.ErrNoMatch
+	}
+	return file, nil
+}
+
+func bootsNothing(d plugin.Decision) bool {
+	return d.Kernel == "" && d.Script == "" && d.BootFile == ""
+}
+
+// BootFileFor is BootFile for a decision already made. It returns "" if there
+// is nothing to boot.
+func (s *Service) BootFileFor(r *plugin.Request, d plugin.Decision) string {
+	if r.Arch == "" || bootsNothing(d) {
+		return ""
+	}
 	if d.BootFile != "" {
-		return d.BootFile, nil
+		return d.BootFile
 	}
 	if !r.IPXE {
-		return s.loaders[r.Arch], nil
+		return s.loaders[r.Arch]
 	}
 
 	s.mu.Lock()
@@ -104,7 +123,7 @@ func (s *Service) BootFile(ctx context.Context, r *plugin.Request) (string, erro
 		}
 	}
 	s.cache[r.MAC] = entry{decision: d, arch: r.Arch, expires: now.Add(cacheTTL)}
-	return s.httpBase + "/ipxe/" + r.MAC, nil
+	return s.httpBase + "/ipxe/" + r.MAC
 }
 
 // Script renders the iPXE script for a MAC that was recently offered one.
@@ -118,27 +137,40 @@ func (s *Service) Script(mac string) (string, error) {
 	return Render(e.decision, Vars{HTTPBase: s.httpBase, MAC: mac, Arch: e.arch})
 }
 
-// Preview returns what a host would be given, without touching the cache.
-// script is empty when the decision is a plain boot file.
-func (s *Service) Preview(ctx context.Context, r plugin.Request) (bootFile, script string, err error) {
+// Preview is what a host would be given.
+type Preview struct {
+	Lease    *plugin.Lease
+	BootFile string // empty if the host boots nothing
+	Script   string // empty unless BootFile is an iPXE loader
+}
+
+// Preview looks a host up without touching the cache. A request with no Arch
+// previews a host that is not netbooting.
+func (s *Service) Preview(ctx context.Context, r plugin.Request) (Preview, error) {
 	r.IPXE = false
-	d, err := s.lookup(ctx, &r)
+	d, err := s.Decide(ctx, &r)
 	if err != nil {
-		return "", "", err
+		return Preview{}, err
+	}
+	p := Preview{Lease: d.Lease}
+	if r.Arch == "" || bootsNothing(d) {
+		return p, nil
 	}
 	if d.BootFile != "" {
-		return d.BootFile, "", nil
+		p.BootFile = d.BootFile
+		return p, nil
 	}
+	p.BootFile = s.loaders[r.Arch]
 	ipxe := r
 	ipxe.IPXE = true
 	ipxe.UserClasses = []string{"iPXE"}
-	d, err = s.lookup(ctx, &ipxe)
+	d, err = s.Decide(ctx, &ipxe)
 	if err != nil {
-		return "", "", fmt.Errorf("iPXE stage: %w", err)
+		return p, fmt.Errorf("iPXE stage: %w", err)
 	}
 	if d.BootFile != "" {
-		return s.loaders[r.Arch], "", fmt.Errorf("iPXE stage returns boot file %q", d.BootFile)
+		return p, fmt.Errorf("iPXE stage returns boot file %q", d.BootFile)
 	}
-	script, err = Render(d, Vars{HTTPBase: s.httpBase, MAC: r.MAC, Arch: r.Arch})
-	return s.loaders[r.Arch], script, err
+	p.Script, err = Render(d, Vars{HTTPBase: s.httpBase, MAC: r.MAC, Arch: r.Arch})
+	return p, err
 }

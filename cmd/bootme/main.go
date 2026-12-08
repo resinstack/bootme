@@ -196,7 +196,7 @@ func render(ctx context.Context, args []string) error {
 	defer a.close()
 	a.check()
 
-	file, script, err := a.service.Preview(ctx, plugin.Request{
+	preview, err := a.service.Preview(ctx, plugin.Request{
 		MAC:         hw.String(),
 		UUID:        *uuid,
 		Arch:        plugin.Arch(*arch),
@@ -208,9 +208,12 @@ func render(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("boot file: %s\n", file)
-	if script != "" {
-		fmt.Printf("\n%s", script)
+	if preview.BootFile == "" {
+		return fmt.Errorf("%s: nothing to boot; bootme would not reply", hw)
+	}
+	fmt.Printf("boot file: %s\n", preview.BootFile)
+	if preview.Script != "" {
+		fmt.Printf("\n%s", preview.Script)
 	}
 	return nil
 }
