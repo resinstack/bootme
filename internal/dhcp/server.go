@@ -1,0 +1,71 @@
+package dhcp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+
+	"github.com/insomniacslk/dhcp/dhcpv4"
+	"github.com/insomniacslk/dhcp/dhcpv4/server4"
+)
+
+// destination sends relayed replies to the relay and everything else back to
+// the peer, which server4 has already set to broadcast for unaddressed clients.
+func destination(m *dhcpv4.DHCPv4, peer net.Addr) net.Addr {
+	if relayed(m) {
+		return &net.UDPAddr{IP: m.GatewayIPAddr, Port: dhcpv4.ServerPort}
+	}
+	return peer
+}
+
+func handler(ctx context.Context, r Responder, port int, log *slog.Logger) server4.Handler {
+	return func(conn net.PacketConn, peer net.Addr, m *dhcpv4.DHCPv4) {
+		reply, err := r.Respond(ctx, m, port)
+		if err != nil {
+			log.Warn("not replying", "error", err)
+			return
+		}
+		if reply == nil {
+			return
+		}
+		if _, err := conn.WriteTo(reply.ToBytes(), destination(m, peer)); err != nil {
+			log.Error("send reply", "mac", m.ClientHWAddr, "error", err)
+		}
+	}
+}
+
+// Serve listens on ports 67 and 4011 of iface until ctx is done.
+func Serve(ctx context.Context, iface string, r Responder, log *slog.Logger) error {
+	var servers []*server4.Server
+	closeAll := func() {
+		for _, s := range servers {
+			_ = s.Close()
+		}
+	}
+	for _, port := range []int{ServerPort, PXEPort} {
+		s, err := server4.NewServer(iface, &net.UDPAddr{IP: net.IPv4zero, Port: port}, handler(ctx, r, port, log))
+		if err != nil {
+			closeAll()
+			return fmt.Errorf("dhcp port %d: %w", port, err)
+		}
+		servers = append(servers, s)
+	}
+
+	errs := make(chan error, len(servers))
+	for _, s := range servers {
+		go func() { errs <- s.Serve() }()
+	}
+	var err error
+	select {
+	case <-ctx.Done():
+	case err = <-errs:
+		err = fmt.Errorf("dhcp: %w", err)
+	}
+	closeAll()
+	if errors.Is(err, net.ErrClosed) {
+		return nil
+	}
+	return err
+}
