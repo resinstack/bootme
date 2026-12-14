@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 
 const usage = `usage:
   bootme [-config file] [-debug]                       serve
+  bootme -version                                      print the version
   bootme render [-config file] -mac MAC [-arch ARCH]   show what a host would get
 `
 
@@ -46,6 +48,21 @@ func main() {
 		fmt.Fprintln(os.Stderr, "bootme:", err)
 		os.Exit(1)
 	}
+}
+
+// version is set at release time with -ldflags "-X main.version=...".
+var version = ""
+
+// buildVersion reports the release version, or what the Go toolchain
+// recorded for builds made with go install or go build.
+func buildVersion() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "dev"
 }
 
 type app struct {
@@ -153,6 +170,7 @@ func serve(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("bootme", flag.ContinueOnError)
 	path := flags.String("config", "/etc/bootme/config.yaml", "configuration file")
 	debug := flags.Bool("debug", false, "log ignored clients too")
+	showVersion := flags.Bool("version", false, "print the version and exit")
 	flags.Usage = func() {
 		fmt.Fprint(flags.Output(), usage)
 		flags.PrintDefaults()
@@ -162,6 +180,10 @@ func serve(ctx context.Context, args []string) error {
 	}
 	if flags.NArg() > 0 {
 		return fmt.Errorf("unknown argument %q", flags.Arg(0))
+	}
+	if *showVersion {
+		fmt.Println("bootme", buildVersion())
+		return nil
 	}
 
 	a, err := setup(ctx, *path, *debug, os.Stderr)
@@ -197,7 +219,7 @@ func serve(ctx context.Context, args []string) error {
 			cancel()
 		}()
 	}
-	a.log.Info("serving", "mode", a.cfg.Mode, "interface", a.cfg.Interface, "address", a.ip,
+	a.log.Info("serving", "version", buildVersion(), "mode", a.cfg.Mode, "interface", a.cfg.Interface, "address", a.ip,
 		"reply_delay", a.delay, "http", a.httpBase, "data_dir", a.cfg.DataDir)
 
 	var all []error
